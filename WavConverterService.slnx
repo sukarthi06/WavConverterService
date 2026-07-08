@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="WavConverterService.Application/WavConverterService.Application.csproj" />
+  <Project Path="WavConverterService.Domain/WavConverterService.Domain.csproj" />
+  <Project Path="WavConverterService.Infrastructure/WavConverterService.Infrastructure.csproj" />
+  <Project Path="WavConverterService.Worker/WavConverterService.Worker.csproj" />
+</Solution>
