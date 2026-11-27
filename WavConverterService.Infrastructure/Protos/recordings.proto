@@ -13,6 +13,10 @@ service RecordingService {
   rpc UpdateRecordingMetadata (UpdateRecordingMetadataRequest) returns (UpdateRecordingMetadataResponse);
   rpc UpdateStoragePath (UpdateStoragePathRequest) returns (UpdateStoragePathResponse);
   rpc UpdateWavPath (UpdateWavPathRequest) returns (UpdateWavPathResponse);
+  rpc UpdateTranscriptPath (UpdateTranscriptPathRequest) returns (UpdateTranscriptPathResponse);
+  rpc UpdateDiarizationPath (UpdateDiarizationPathRequest) returns (UpdateDiarizationPathResponse);
+  rpc GetRecordingMetadata (GetRecordingMetadataRequest) returns (GetRecordingMetadataResponse);
+  rpc GetTranscriptPath(GetTranscriptPathRequest) returns (GetTranscriptPathResponse);
 }
 
 message RecordingSessionRequest {
@@ -30,6 +34,22 @@ message GetRecordingSessionRequest {
 
 message GetRecordingSessionResponse {
   RecordingSessionDto recording_session = 1;
+}
+
+message GetRecordingMetadataRequest {
+  string recording_id = 1;
+}
+
+message GetRecordingMetadataResponse {
+  RecordingMetadataDto metadata = 1;
+}
+
+message GetTranscriptPathRequest{
+	string recording_id = 1;
+}
+
+message GetTranscriptPathResponse{
+	string transcript_path = 1;
 }
 
 message UpdateRecordingSessionRequest {
@@ -68,6 +88,24 @@ message UpdateWavPathResponse {
   bool is_success = 1;
 }
 
+message UpdateTranscriptPathRequest {
+  string recording_id = 1;
+  string transcript_path = 2;
+}
+
+message UpdateTranscriptPathResponse {
+  bool is_success = 1;
+}
+
+message UpdateDiarizationPathRequest {
+  string recording_id = 1;
+  string diarization_path = 2;
+}
+
+message UpdateDiarizationPathResponse {
+  bool is_success = 1;
+}
+
 message RecordingIdDto {
   string recording_id = 1;
 }
@@ -94,5 +132,7 @@ message RecordingSessionDto {
   google.protobuf.Timestamp stopped_at = 4;
   string storage_path = 5;
   string wav_path = 6;
-  RecordingMetadataDto metadata = 7;
+  string transcript_path = 7;
+  string diarization_path = 8;
+  RecordingMetadataDto metadata = 9;
 }

@@ -4,10 +4,9 @@ using WavConverterService.Infrastructure.Interfaces;
 namespace WavConverterService.Worker;
 
 internal class WavConversionWorker(
-    ILogger<Worker> logger,
+    ILogger<WavConversionWorker> logger,
     IMessageConsumer messageConsumer,
-    IRecordingSessionService recordingSessionService,
-    IWavConversionService wavConversionService) : BackgroundService
+    IServiceScopeFactory scopeFactory) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -15,16 +14,24 @@ internal class WavConversionWorker(
         {
             try
             {
+                // One scope per message, so scoped services are never shared between recordings.
+                await using var scope = scopeFactory.CreateAsyncScope();
+
+                var recordingSessionService = scope.ServiceProvider.GetRequiredService<IRecordingSessionService>();
+                var wavConversionService = scope.ServiceProvider.GetRequiredService<IWavConversionService>();
+
                 var recordingSession = await recordingSessionService
                     .GetRecordingSessionAsync(consumed.Payload.RecordingId, stoppingToken);
-                                
+
                 await wavConversionService.ConvertAsync(recordingSession, stoppingToken);
                 await messageConsumer.AcknowledgeAsync(consumed.DeliveryTag, stoppingToken);
             }
-            catch
+            catch (Exception ex)
             {
+                logger.LogError(ex,
+                    "Failed to process recording {RecordingId} with delivery tag {DeliveryTag}",
+                    consumed.Payload.RecordingId, consumed.DeliveryTag);
                 await messageConsumer.RejectAsync(consumed.DeliveryTag, stoppingToken);
-                logger.LogError("Failed to process message with delivery tag {DeliveryTag}", consumed.DeliveryTag);
             }
         };
 

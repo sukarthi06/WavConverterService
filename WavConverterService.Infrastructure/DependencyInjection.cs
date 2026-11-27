@@ -4,6 +4,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.IO;
+using OpenTelemetry.Exporter;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 using RecordingGrpcService.Grpc.Protos;
 using Serilog;
 using WavConverterService.Infrastructure.Interfaces;
@@ -53,7 +57,6 @@ public static class DependencyInjection
         services.AddSingleton<BlobServiceClient>(sp =>
             new BlobServiceClient(configuration["Azure:StorageConnectionString"]));
         services.AddScoped<IAudioObjectStorage, AzureAudioObjectStorage>();
-        services.AddScoped<IStagedObjectWriter, AzureStagedObjectWriter>();
 
         return services;
     }
@@ -68,5 +71,53 @@ public static class DependencyInjection
                 .ReadFrom.Services(services)
                 .Enrich.FromLogContext();
         });
+    }
+    public static IServiceCollection AddObservability(
+        this IServiceCollection services,
+        IConfiguration configuration)
+    {
+        // Treats an empty setting the same as a missing one.
+        string? Setting(string key) =>
+            string.IsNullOrWhiteSpace(configuration[key]) ? null : configuration[key];
+
+        var otlpEndpoint = Setting("Otlp:Endpoint") ?? "http://localhost:4317";
+        var otlpProtocol = Setting("Otlp:Protocol") ?? "grpc";
+        var otlpHeaders = Setting("Otlp:Headers");
+        var serviceName = Setting("Serilog:Properties:Application") ?? "WavConverterService";
+        var exportProtocol = otlpProtocol.Equals("http/protobuf", StringComparison.OrdinalIgnoreCase)
+            ? OtlpExportProtocol.HttpProtobuf
+            : OtlpExportProtocol.Grpc;
+
+        var tracesEndpoint = new Uri(Setting("Otlp:TracesEndpoint") ?? otlpEndpoint);
+        var metricsEndpoint = new Uri(Setting("Otlp:MetricsEndpoint") ?? otlpEndpoint);
+
+        void ConfigureTraceExporter(OtlpExporterOptions otlp)
+        {
+            otlp.Endpoint = tracesEndpoint;
+            otlp.Protocol = exportProtocol;
+            if (otlpHeaders is not null)
+                otlp.Headers = otlpHeaders;
+        }
+
+        void ConfigureMetricExporter(OtlpExporterOptions otlp)
+        {
+            otlp.Endpoint = metricsEndpoint;
+            otlp.Protocol = exportProtocol;
+            if (otlpHeaders is not null)
+                otlp.Headers = otlpHeaders;
+        }
+
+        services.AddOpenTelemetry()
+            .ConfigureResource(resource => resource
+                .AddService(serviceName: serviceName))
+            .WithTracing(tracing => tracing
+                .AddHttpClientInstrumentation()
+                .AddOtlpExporter(ConfigureTraceExporter))
+            .WithMetrics(metrics => metrics
+                .AddHttpClientInstrumentation()
+                .AddRuntimeInstrumentation()
+                .AddOtlpExporter(ConfigureMetricExporter));
+
+        return services;
     }
 }

@@ -18,4 +18,5 @@ public record RecordingId
     {
         return value == Guid.Empty;
     }
+    public override string ToString() => Value.ToString();
 }

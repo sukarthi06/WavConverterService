@@ -1,7 +1,8 @@
-﻿using WavConverterService.Infrastructure.Interfaces;
+﻿using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
 using Microsoft.Extensions.Logging;
 using Microsoft.IO;
+using WavConverterService.Infrastructure.Interfaces;
 
 namespace WavConverterService.Infrastructure.Services;
 /// <summary>
@@ -38,7 +39,13 @@ public sealed class AzureStagedObjectWriter(
 
     public async Task CommitAsync(CancellationToken ct)
     {
-        await blockBlobClient.CommitBlockListAsync(_blockIds, cancellationToken: ct);
+        // Without this, Azure stores the blob as application/octet-stream.
+        var options = new CommitBlockListOptions
+        {
+            HttpHeaders = new BlobHttpHeaders { ContentType = "audio/wav" }
+        };
+
+        await blockBlobClient.CommitBlockListAsync(_blockIds, options, ct);
         _committed = true;
 
         logger.LogInformation("Committed {BlockCount} blocks to blob {Blob}",

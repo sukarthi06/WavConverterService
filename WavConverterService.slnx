@@ -2,5 +2,6 @@
   <Project Path="WavConverterService.Application/WavConverterService.Application.csproj" />
   <Project Path="WavConverterService.Domain/WavConverterService.Domain.csproj" />
   <Project Path="WavConverterService.Infrastructure/WavConverterService.Infrastructure.csproj" />
+  <Project Path="WavConverterService.ServiceDefaults/WavConverterService.ServiceDefaults.csproj" Id="d889fce1-9c77-44f3-9931-e99f3e130568" />
   <Project Path="WavConverterService.Worker/WavConverterService.Worker.csproj" />
 </Solution>

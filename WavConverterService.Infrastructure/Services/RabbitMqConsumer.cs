@@ -14,17 +14,23 @@ public class RabbitMqConsumer(
         IChannel channel,
         ILogger<RabbitMqConsumer> logger) : IMessageConsumer, IAsyncDisposable
 {
-    private const string QueueName = "recording.completed";
+    // Shared fanout exchange owned by VoiceCaptureService - must match its declaration exactly.
+    private const string ExchangeName = "recording.completed";
+
+    // This service's own queue on that exchange.
+    private const string QueueName = "recording.completed.wav-converter-service";
     private string? _consumerTag;
 
     public event Func<ConsumedMessage, Task>? MessageReceived;
 
     public static async Task<RabbitMqConsumer> CreateAsync(
-        IConfiguration config,
-        ILogger<RabbitMqConsumer> logger)
+    IConfiguration config,
+    ILogger<RabbitMqConsumer> logger)
     {
         var host = config["RabbitMQ:Host"] ?? throw new InvalidOperationException("Configuration value 'RabbitMQ:Host' is missing.");
         var port = int.Parse(config["RabbitMQ:Port"] ?? "5672");
+        var virtualHost = config["RabbitMQ:VirtualHost"];
+        virtualHost = string.IsNullOrWhiteSpace(virtualHost) ? "/" : virtualHost;
         var prefetchCount = ushort.Parse(config["RabbitMQ:PrefetchCount"] ?? "1");
 
         try
@@ -33,14 +39,27 @@ public class RabbitMqConsumer(
             {
                 HostName = host,
                 Port = port,
-                UserName = config["RabbitMQ:Username"] 
+                VirtualHost = virtualHost,
+                UserName = config["RabbitMQ:Username"]
                     ?? throw new InvalidOperationException("Configuration value 'RabbitMQ:Username' is missing."),
-                Password = config["RabbitMQ:Password"] 
+                Password = config["RabbitMQ:Password"]
                     ?? throw new InvalidOperationException("Configuration value 'RabbitMQ:Password' is missing.")
             };
 
+            // CloudAMQP/LavinMQ require TLS on the standard AMQPS port.
+            if (port == 5671)
+            {
+                factory.Ssl = new SslOption { Enabled = true, ServerName = host };
+            }
+
             var connection = await factory.CreateConnectionAsync();
             var channel = await connection.CreateChannelAsync();
+
+            await channel.ExchangeDeclareAsync(
+                exchange: ExchangeName,
+                type: ExchangeType.Fanout,
+                durable: true,
+                autoDelete: false);
 
             await channel.QueueDeclareAsync(
                 queue: QueueName,
@@ -48,13 +67,18 @@ public class RabbitMqConsumer(
                 exclusive: false,
                 autoDelete: false);
 
+            await channel.QueueBindAsync(
+                queue: QueueName,
+                exchange: ExchangeName,
+                routingKey: string.Empty);
+
             // Prefetch tuned independently of replica count - controls how many
             // unacked messages this consumer holds concurrently.
             await channel.BasicQosAsync(prefetchSize: 0, prefetchCount: prefetchCount, global: false);
 
             logger.LogInformation(
-                "Connected to RabbitMQ at {Host}:{Port}, consuming queue '{Queue}' (prefetch: {Prefetch})",
-                host, port, QueueName, prefetchCount);
+                "Connected to RabbitMQ at {Host}:{Port}, bound queue '{Queue}' to exchange '{Exchange}' (prefetch: {Prefetch})",
+                host, port, QueueName, ExchangeName, prefetchCount);
 
             return new RabbitMqConsumer(connection, channel, logger);
         }

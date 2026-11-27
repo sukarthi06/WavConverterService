@@ -12,9 +12,13 @@ public partial class RecordingMapper : MapperBase
 {
     // ---- RecordingSession ----    
     [MapProperty(nameof(RecordingSessionDto.Metadata), nameof(RecordingSession.RecordingMetadata))]
+    [MapperIgnoreSource(nameof(RecordingSessionDto.TranscriptPath))]
+    [MapperIgnoreSource(nameof(RecordingSessionDto.DiarizationPath))]
     public partial RecordingSession ToDomain(RecordingSessionDto dto);
     
     [MapProperty(nameof(RecordingSession.RecordingMetadata), nameof(RecordingSessionDto.Metadata))]
+    [MapperIgnoreTarget(nameof(RecordingSessionDto.TranscriptPath))]
+    [MapperIgnoreTarget(nameof(RecordingSessionDto.DiarizationPath))]
     public partial RecordingSessionDto ToDto(RecordingSession entity);
 
 

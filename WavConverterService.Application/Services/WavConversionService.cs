@@ -1,5 +1,6 @@
 ﻿using Microsoft.Extensions.Logging;
 using System.Buffers;
+using System.Runtime.InteropServices;
 using WavConverterService.Application.Interfaces;
 using WavConverterService.Domain.Entities;
 using WavConverterService.Domain.ValueObjects;
@@ -8,9 +9,8 @@ using WavConverterService.Infrastructure.Interfaces;
 namespace WavConverterService.Application.Services;
 
 /// <summary>
-/// Orchestrates: read raw PCM from source in chunks, prepend a WAV header
-/// computed from the known source length, stream chunks straight through to
-/// the destination without buffering the whole file in memory.
+/// Orchestrates: read raw PCM from source in chunks, convert to 16-bit PCM if needed,
+/// and stage a WAV file (header first) without buffering the whole recording in memory.
 /// </summary>
 public sealed class WavConversionService(
         IAudioObjectStorage storage,
@@ -18,16 +18,9 @@ public sealed class WavConversionService(
         IRecordingSessionService recordingSessionService,
         ILogger<WavConversionService> logger) : IWavConversionService
 {
-    // 4 MB strikes a reasonable balance between request overhead and memory
-    // footprint for 600MB+ files - tune via config if needed later.
+    // Must stay a multiple of 4 so a 32-bit sample is never split between chunks.
     private const int ChunkSizeBytes = 4 * 1024 * 1024;
-
-    // TODO: source this from config or per-recording metadata once available,
-    // rather than a fixed assumption. Placeholder: 16kHz mono 16-bit.
-    private PcmFormat DefaultFormat = new(
-        SampleRateHz: 16_000,
-        Channels: 1,
-        BitsPerSample: 16);
+    private const short OutputBitsPerSample = 16;
 
     public async Task ConvertAsync(
         RecordingSession recordingSession,
@@ -35,70 +28,89 @@ public sealed class WavConversionService(
     {
         var sourcePath = recordingSession.StoragePath ?? throw new InvalidOperationException(
             $"Recording recordingId {recordingSession.RecordingId} has no storage path set.");
-        var destinationPath = $"converts/{DateTime.UtcNow:yyyy-MM-dd}/{recordingSession.RecordingId}.wav";
+        var destinationPath = $"converts/{DateTime.UtcNow:yyyy-MM-dd}/{recordingSession.RecordingId.Value}.wav";
+
+        var metadata = recordingSession.RecordingMetadata ?? throw new InvalidOperationException(
+            $"Recording recordingId {recordingSession.RecordingId} has no audio metadata.");
+
+        // 32-bit means float samples, which is what the browser sends.
+        var convertFromFloat = metadata.BitsPerSample switch
+        {
+            32 => true,
+            16 => false,
+            _ => throw new NotSupportedException($"Unsupported PCM bit depth: {metadata.BitsPerSample}")
+        };
+
+        var outputFormat = new PcmFormat(
+            SampleRateHz: metadata.SampleRate,
+            Channels: (short)metadata.ChannelCount,
+            BitsPerSample: OutputBitsPerSample);
 
         logger.LogInformation(
             "Starting WAV conversion for recordingId {RecordingId}: {Source} -> {Destination}",
             recordingSession.RecordingId, sourcePath, destinationPath);
 
-        var pcmLength = await storage.GetLengthAsync(sourcePath, ct);
+        var sourceLength = await storage.GetLengthAsync(sourcePath, ct);
+        var dataLength = convertFromFloat
+            ? sourceLength / sizeof(float) * sizeof(short)
+            : sourceLength;
 
         await using var reader = await storage.OpenReadStreamAsync(sourcePath, ct);
-        
+
         await storage.InitStagedWriterAsync(ct);
         await using var writer = await storage.OpenStagedWriterAsync(destinationPath, ct);
 
-        if (recordingSession.RecordingMetadata is not null)
-        {
-            DefaultFormat = new PcmFormat(
-            SampleRateHz: recordingSession.RecordingMetadata!.SampleRate,
-            Channels: (short)recordingSession.RecordingMetadata.ChannelCount,
-            BitsPerSample: (short)recordingSession.RecordingMetadata.BitsPerSample);
-        }        
-
-        // Header is computable upfront since WAV = header + the PCM bytes
-        var header = WavHeaderFactory.Create(pcmLength, DefaultFormat);
+        // Header is computable upfront since the output size follows from the source size
+        var header = WavHeaderFactory.Create(dataLength, outputFormat);
         await writer.StageAsync(header, ct);
 
-        var buffer = ArrayPool<byte>.Shared.Rent(ChunkSizeBytes);
+        var readBuffer = ArrayPool<byte>.Shared.Rent(ChunkSizeBytes);
+        var convertBuffer = ArrayPool<byte>.Shared.Rent(ChunkSizeBytes / 2);
         long totalRead = 0;
         try
         {
             int bytesRead;
 
-            while ((bytesRead = await reader.ReadAsync(buffer.AsMemory(0, ChunkSizeBytes), ct)) > 0)
+            // ReadAtLeastAsync fills the whole chunk except at the end of the stream.
+            while ((bytesRead = await reader.ReadAtLeastAsync(
+                       readBuffer.AsMemory(0, ChunkSizeBytes), ChunkSizeBytes, throwOnEndOfStream: false, ct)) > 0)
             {
-                await writer.StageAsync(buffer.AsMemory(0, bytesRead), ct);
+                var output = convertFromFloat
+                    ? convertBuffer.AsMemory(0, ConvertFloat32ToInt16(readBuffer.AsSpan(0, bytesRead), convertBuffer))
+                    : readBuffer.AsMemory(0, bytesRead);
+
+                await writer.StageAsync(output, ct);
                 totalRead += bytesRead;
 
                 logger.LogDebug(
-                    "Staged {BytesRead} bytes ({TotalRead}/{PcmLength}) for recordingId {RecordingId}",
-                    bytesRead, totalRead, pcmLength, recordingSession.RecordingId);
+                    "Processed {TotalRead}/{SourceLength} source bytes for recordingId {RecordingId}",
+                    totalRead, sourceLength, recordingSession.RecordingId);
             }
 
-            if (totalRead != pcmLength)
+            if (totalRead != sourceLength)
             {
                 logger.LogWarning(
-                    "Read {TotalRead} bytes but source length was {PcmLength} for recordingId {RecordingId} - " +
+                    "Read {TotalRead} bytes but source length was {SourceLength} for recordingId {RecordingId} - " +
                     "source may have changed mid-read.",
-                    totalRead, pcmLength, recordingSession.RecordingId);
+                    totalRead, sourceLength, recordingSession.RecordingId);
             }
         }
         finally
         {
-            // Rented arrays may contain leftover audio bytes from this read -
-            // clear on return since ArrayPool does not zero buffers itself.
-            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+            // Rented arrays may contain leftover audio bytes - clear on return
+            // since ArrayPool does not zero buffers itself.
+            ArrayPool<byte>.Shared.Return(readBuffer, clearArray: true);
+            ArrayPool<byte>.Shared.Return(convertBuffer, clearArray: true);
         }
 
         await writer.CommitAsync(ct);
 
         logger.LogInformation(
-            "Completed WAV conversion for recordingId {RecordingId}: {TotalRead} PCM bytes -> {Destination}",
-            recordingSession.RecordingId, totalRead, destinationPath);
+            "Completed WAV conversion for recordingId {RecordingId}: {SourceBytes} source bytes -> {DataBytes} bytes in {Destination}",
+            recordingSession.RecordingId, totalRead, dataLength, destinationPath);
 
         var updateResponse = await recordingSessionService.UpdateWavPathAsync(recordingSession.RecordingId, destinationPath, ct);
-        if(!updateResponse)
+        if (!updateResponse)
         {
             logger.LogError(
                 "Failed to update recordingId {RecordingId} with WAV path {Destination}",
@@ -110,6 +122,18 @@ public sealed class WavConversionService(
         await messagePublisher.PublishAsync<WavConversionCompletedMessage>(
             new WavConversionCompletedMessage(
                 RecordingId: recordingSession.RecordingId.Value.ToString(),
-                CompletedAt: DateTimeOffset.UtcNow),ct);
+                CompletedAt: DateTimeOffset.UtcNow), ct);
+    }
+
+    /// <summary>Converts float samples in [-1, 1] to 16-bit PCM and returns the bytes written.</summary>
+    private static int ConvertFloat32ToInt16(ReadOnlySpan<byte> source, Span<byte> destination)
+    {
+        var samples = MemoryMarshal.Cast<byte, float>(source);
+        var output = MemoryMarshal.Cast<byte, short>(destination);
+
+        for (var i = 0; i < samples.Length; i++)
+            output[i] = (short)(Math.Clamp(samples[i], -1f, 1f) * short.MaxValue);
+
+        return samples.Length * sizeof(short);
     }
 }
