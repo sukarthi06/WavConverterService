@@ -63,13 +63,20 @@ jobs:
 
       - name: Set secrets on Container App
         env:
+          RABBITMQ_USERNAME: ${{ secrets.RABBITMQ_USERNAME }}
+          RABBITMQ_HOST: ${{ secrets.RABBITMQ_HOST }}
+          RABBITMQ_VHOST: ${{ secrets.RABBITMQ_VHOST }}
           RABBITMQ_PASSWORD: ${{ secrets.RABBITMQ_PASSWORD }}
           AZURE_STORAGE_CONNECTION_STRING: ${{ secrets.AZURE_STORAGE_CONNECTION_STRING }}
         run: |
+          encode() { jq -rn --arg v "$1" '$v|@uri'; }
+          RABBITMQ_HTTP_URL="https://$(encode "$RABBITMQ_USERNAME"):$(encode "$RABBITMQ_PASSWORD")@$RABBITMQ_HOST/$(encode "$RABBITMQ_VHOST")"
+          echo "::add-mask::$RABBITMQ_HTTP_URL"
           az containerapp secret set \
             --name stt-wav-converter-worker-dev \
             --resource-group ${{ vars.RG_NAME }} \
             --secrets \
+              "rabbitmq-http-url=$RABBITMQ_HTTP_URL" \
               "rabbitmq-password=$RABBITMQ_PASSWORD" \
               "storage-connection-string=$AZURE_STORAGE_CONNECTION_STRING"
           echo "::notice title=Secret update completed::RabbitMQ password and storage connection string secrets were updated."
@@ -128,7 +135,11 @@ jobs:
               "Otlp__Protocol=$OTLP_PROTOCOL" \
               "Otlp__TracesEndpoint=${OTLP_ENDPOINT%/}/v1/traces" \
               "Otlp__MetricsEndpoint=${OTLP_ENDPOINT%/}/v1/metrics" \
-              "Otlp__Headers=secretref:otlp-headers"
+              "Otlp__Headers=secretref:otlp-headers" \
+              --scale-rule-name wav-queue \
+              --scale-rule-type rabbitmq \
+              --scale-rule-metadata protocol=http mode=QueueLength value=1 queueName=recording.completed.wav-converter-service \
+              --scale-rule-auth host=rabbitmq-http-url
           echo "::notice title=Container App deployment completed::Azure accepted and completed the image update."
 
       - name: Verify deployed revision

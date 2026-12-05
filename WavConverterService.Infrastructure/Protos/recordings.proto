@@ -17,6 +17,7 @@ service RecordingService {
   rpc UpdateDiarizationPath (UpdateDiarizationPathRequest) returns (UpdateDiarizationPathResponse);
   rpc GetRecordingMetadata (GetRecordingMetadataRequest) returns (GetRecordingMetadataResponse);
   rpc GetTranscriptPath(GetTranscriptPathRequest) returns (GetTranscriptPathResponse);
+  rpc ListRecordingsByUser (ListRecordingsByUserRequest) returns (ListRecordingsByUserResponse);
 }
 
 message RecordingSessionRequest {
@@ -110,12 +111,32 @@ message RecordingIdDto {
   string recording_id = 1;
 }
 
+message ListRecordingsByUserRequest {
+  string user_id = 1;
+}
+
+message ListRecordingsByUserResponse {
+  repeated RecordingSummaryDto recordings = 1;
+  bool is_truncated = 2;   // true when more than the cap exist
+}
+
+message RecordingSummaryDto {
+  string recording_id = 1;
+  google.protobuf.Timestamp started_at = 2;
+  google.protobuf.Timestamp stopped_at = 3;
+  string storage_path = 4;
+  string wav_path = 5;
+  string transcript_path = 6;
+  string diarization_path = 7;
+}
+
 enum RecordingStatus {
 	RECORDING_STATUS_UNSPECIFIED = 0;
 	STARTED = 1;
 	RECORDING = 2;
 	COMPLETED = 3;
 	FAILED = 4;
+	INCOMPLETE = 5;
 }
 
 message RecordingMetadataDto {
@@ -135,4 +156,5 @@ message RecordingSessionDto {
   string transcript_path = 7;
   string diarization_path = 8;
   RecordingMetadataDto metadata = 9;
+  string user_id = 10;
 }
