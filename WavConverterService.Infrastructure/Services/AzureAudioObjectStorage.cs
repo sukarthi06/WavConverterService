@@ -1,8 +1,7 @@
 ﻿using Azure.Storage.Blobs;
-using Azure.Storage.Blobs.Specialized;
+using Azure.Storage.Blobs.Models;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Microsoft.IO;
 using WavConverterService.Infrastructure.Interfaces;
 
 namespace WavConverterService.Infrastructure.Services;
@@ -13,8 +12,8 @@ namespace WavConverterService.Infrastructure.Services;
 /// </summary>
 public sealed class AzureAudioObjectStorage(
         BlobServiceClient blobServiceClient,
-        IOptions<AzureBlobStorageOptions> options,
-        RecyclableMemoryStreamManager streamManager,
+        IOptions<AzureBlobStorageOptions> options,        
+        WavBlobEncryption encryption,
         ILogger<AzureAudioObjectStorage> logger) : IAudioObjectStorage
 {
     // TODO: make these configurable rather than hardcoded, once there's a
@@ -59,13 +58,27 @@ public sealed class AzureAudioObjectStorage(
         return await blobClient.OpenReadAsync(cancellationToken: ct);
     }
 
-    public Task<IStagedObjectWriter> OpenStagedWriterAsync(string path, CancellationToken ct)
+    public async Task<IStagedObjectWriter> OpenStagedWriterAsync(string path, CancellationToken ct)
     {
-        var blockBlobClient = blobServiceClient
+        // Only the destination WAV is encrypted; source PCM is read as-is.
+        var blobClient = encryption.Apply(blobServiceClient
             .GetBlobContainerClient(_options.DestinationContainer)
-            .GetBlockBlobClient(path);
+            .GetBlobClient(path));
 
-        IStagedObjectWriter writer = new AzureStagedObjectWriter(blockBlobClient, streamManager, logger);        
-        return Task.FromResult(writer);
+        var writeStream = await blobClient.OpenWriteAsync(
+            overwrite: true,
+            new BlobOpenWriteOptions
+            {
+                // Without this, Azure stores the blob as application/octet-stream.
+                HttpHeaders = new BlobHttpHeaders { ContentType = "audio/wav" },
+                // Matches the 4MB chunks WavConversionService writes.
+                BufferSize = 4 * 1024 * 1024
+            },
+            ct);
+
+        logger.LogInformation("Opened {Mode} write stream for blob {Blob}",
+            encryption.IsEnabled ? "encrypted" : "plain", path);
+
+        return new AzureStagedObjectWriter(blobClient, writeStream, logger);
     }
 }

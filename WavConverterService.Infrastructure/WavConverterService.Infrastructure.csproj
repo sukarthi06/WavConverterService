@@ -12,6 +12,8 @@
 
 	<ItemGroup>
 		<PackageReference Include="Azure.Storage.Blobs" Version="12.30.2" />
+		<PackageReference Include="Azure.Identity" Version="1.21.0" />
+		<PackageReference Include="Azure.Security.KeyVault.Keys" Version="4.10.2" />
 		<PackageReference Include="Google.Protobuf" Version="3.36.2" />
 		<PackageReference Include="Grpc.Net.Client" Version="2.85.0" />
 		<PackageReference Include="Grpc.Net.ClientFactory" Version="2.85.0" />
@@ -22,7 +24,6 @@
 		<PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.15" />
 		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.15" />
 		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
-		<PackageReference Include="Microsoft.IO.RecyclableMemoryStream" Version="4.0.1" />
 		<PackageReference Include="RabbitMQ.Client" Version="7.3.0" />
 		<PackageReference Include="Riok.Mapperly" Version="4.3.1" />
 		<PackageReference Include="Serilog.AspNetCore" Version="10.0.0" />

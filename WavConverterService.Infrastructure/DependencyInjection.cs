@@ -1,9 +1,13 @@
-﻿using Azure.Storage.Blobs;
+﻿using Azure.Identity;
+using Azure.Security.KeyVault.Keys;
+using Azure.Security.KeyVault.Keys.Cryptography;
+using Azure.Storage;
+using Azure.Storage.Blobs;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.IO;
+using Microsoft.Extensions.Options;
 using OpenTelemetry.Exporter;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
@@ -38,25 +42,30 @@ public static class DependencyInjection
                 sp.GetRequiredService<ILogger<RabbitMqPublisher>>()
             ).GetAwaiter().GetResult());
 
-        // AddInfrastructure — single shared manager for the whole service, as recommended by the library
-        services.AddSingleton<RecyclableMemoryStreamManager>(_ =>
-            new RecyclableMemoryStreamManager(new RecyclableMemoryStreamManager.Options
-            {
-                // Tune to your chunk size (4MB) so blocks come from the pool at the
-                // size you'll actually request, rather than being composed from
-                // many smaller pooled segments.
-                BlockSize = 1024 * 1024,          // 1MB pooled blocks
-                LargeBufferMultiple = 1024 * 1024,
-                MaximumBufferSize = 8 * 1024 * 1024,
-                AggressiveBufferReturn = true
-            }));
-
         // AddInfrastructure
         services.Configure<AzureBlobStorageOptions>(
             configuration.GetSection(AzureBlobStorageOptions.SectionName));
         services.AddSingleton<BlobServiceClient>(sp =>
             new BlobServiceClient(configuration["Azure:StorageConnectionString"]));
+        
         services.AddScoped<IAudioObjectStorage, AzureAudioObjectStorage>();
+
+        // App-level (SDK v2) encryption for converted WAV blobs
+        services.AddOptions<BlobEncryptionOptions>()
+            .Bind(configuration.GetSection(BlobEncryptionOptions.SectionName))
+            .Validate<IHostEnvironment>(
+                (options, env) => !IsEncryptionOn(options, env) || !string.IsNullOrWhiteSpace(options.KeyId),
+                "BlobEncryption:KeyId is required. Encryption is always on outside Local, and on in Local when BlobEncryption:Enabled is true.")
+            .ValidateOnStart();
+
+        services.AddSingleton(sp =>
+        {
+            var settings = sp.GetRequiredService<IOptions<BlobEncryptionOptions>>().Value;
+            var env = sp.GetRequiredService<IHostEnvironment>();
+
+            return new WavBlobEncryption(
+                IsEncryptionOn(settings, env) ? CreateEncryptionOptions(settings.KeyId, env) : null); // null = Local with Enabled=false only
+        });
 
         return services;
     }
@@ -119,5 +128,37 @@ public static class DependencyInjection
                 .AddOtlpExporter(ConfigureMetricExporter));
 
         return services;
+    }
+
+    // Local: follows BlobEncryption:Enabled (on/off for local testing).
+    // Every other environment: always encrypts; BlobEncryption:Enabled is ignored even if present.
+    private static bool IsEncryptionOn(BlobEncryptionOptions options, IHostEnvironment env)
+        => env.IsEnvironment("Local") ? options.Enabled : true;
+
+    private static ClientSideEncryptionOptions CreateEncryptionOptions(string keyId, IHostEnvironment env)
+    {
+        // Local runs on a dev machine, where there is never a managed identity. Skipping it
+        // stops a failed managed-identity probe from ending the chain before az login / Visual Studio.
+        var credential = env.IsEnvironment("Local")
+            ? new DefaultAzureCredential(new DefaultAzureCredentialOptions
+            {
+                ExcludeManagedIdentityCredential = true,
+                ExcludeWorkloadIdentityCredential = true
+            })
+            : new DefaultAzureCredential();
+
+        // Resolve the current key version once at startup, so every blob records
+        // the exact versioned key id that wrapped its data key. Old blobs stay
+        // decryptable after wav-kek is rotated.
+        var keyIdentifier = new KeyVaultKeyIdentifier(new Uri(keyId));
+        var keyClient = new KeyClient(keyIdentifier.VaultUri, credential);
+        KeyVaultKey key = keyClient.GetKey(keyIdentifier.Name, keyIdentifier.Version);
+
+        return new ClientSideEncryptionOptions(ClientSideEncryptionVersion.V2_0)
+        {
+            KeyEncryptionKey = new CryptographyClient(key.Id, credential), // wraps each blob's data key
+            KeyResolver = new KeyResolver(credential),                     // unwraps on download
+            KeyWrapAlgorithm = KeyWrapAlgorithm.RsaOaep256.ToString()
+        };
     }
 }
