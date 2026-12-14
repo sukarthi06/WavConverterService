@@ -14,6 +14,7 @@ using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using RecordingGrpcService.Grpc.Protos;
 using Serilog;
+using WavConverterService.Infrastructure.Grpc;
 using WavConverterService.Infrastructure.Interfaces;
 using WavConverterService.Infrastructure.Services;
 
@@ -25,11 +26,25 @@ public static class DependencyInjection
         this IServiceCollection services,
         IConfiguration configuration)
     {
+        #region Grpc
+
+        services.AddOptions<GrpcAuthOptions>()
+            .Bind(configuration.GetSection(GrpcAuthOptions.SectionName))
+            .Validate(o => !string.IsNullOrWhiteSpace(o.Secret),
+                "GrpcAuth:Secret is missing (Key Vault secret GrpcAuth--Secret).")
+            .ValidateOnStart();
+        services.AddTransient<GrpcSecretClientInterceptor>();
+
         services.AddGrpcClient<RecordingService.RecordingServiceClient>(o =>
         {
             o.Address = new Uri(configuration["RecordingGrpcService:Address"]!);
-        });
-                
+        })
+        .AddInterceptor<GrpcSecretClientInterceptor>();
+
+        #endregion
+
+        #region RabbitMQ
+
         services.AddSingleton<IMessageConsumer>(sp =>
             RabbitMqConsumer.CreateAsync(
                 sp.GetRequiredService<IConfiguration>(),
@@ -42,12 +57,15 @@ public static class DependencyInjection
                 sp.GetRequiredService<ILogger<RabbitMqPublisher>>()
             ).GetAwaiter().GetResult());
 
+        #endregion
+
+        #region Blob
         // AddInfrastructure
         services.Configure<AzureBlobStorageOptions>(
             configuration.GetSection(AzureBlobStorageOptions.SectionName));
         services.AddSingleton<BlobServiceClient>(sp =>
             new BlobServiceClient(configuration["Azure:StorageConnectionString"]));
-        
+
         services.AddScoped<IAudioObjectStorage, AzureAudioObjectStorage>();
 
         // App-level (SDK v2) encryption for converted WAV blobs
@@ -66,6 +84,7 @@ public static class DependencyInjection
             return new WavBlobEncryption(
                 IsEncryptionOn(settings, env) ? CreateEncryptionOptions(settings.KeyId, env) : null); // null = Local with Enabled=false only
         });
+        #endregion
 
         return services;
     }

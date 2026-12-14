@@ -7,10 +7,12 @@ using WavConverterService.Infrastructure.Grpc;
 using WavConverterService.Infrastructure.Interfaces;
 using WavConverterService.Infrastructure.Mappers;
 using WavConverterService.Worker;
+using WavConverterService.Worker.Security;
 
 var builder = Host.CreateApplicationBuilder(args);
 
 builder.AddServiceDefaults();
+builder.AddGrpcSecretFromKeyVault();
 
 builder.Services.AddInfrastructure(builder.Configuration);
 if (!builder.Environment.IsEnvironment("Local"))
