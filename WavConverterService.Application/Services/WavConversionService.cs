@@ -26,6 +26,22 @@ public sealed class WavConversionService(
         RecordingSession recordingSession,
         CancellationToken ct)
     {
+        // A repeated message must not convert again: opening the writer would replace the saved WAV,
+        // and if the raw file was already cleaned up, both copies would be lost.
+        if (!string.IsNullOrEmpty(recordingSession.WavPath))
+        {
+            logger.LogWarning(
+                "RecordingId {RecordingId} already has WAV {WavPath}, skipping conversion and announcing it again",
+                recordingSession.RecordingId, recordingSession.WavPath);
+
+            // Announce again in case the earlier run stopped before announcing.
+            await messagePublisher.PublishAsync<WavConversionCompletedMessage>(
+                new WavConversionCompletedMessage(
+                    RecordingId: recordingSession.RecordingId.Value.ToString(),
+                    CompletedAt: DateTimeOffset.UtcNow), ct);
+            return;
+        }
+
         var sourcePath = recordingSession.StoragePath ?? throw new InvalidOperationException(
             $"Recording recordingId {recordingSession.RecordingId} has no storage path set.");
         var destinationPath = $"converts/{DateTime.UtcNow:yyyy-MM-dd}/{recordingSession.RecordingId.Value}.wav";
@@ -89,10 +105,15 @@ public sealed class WavConversionService(
 
             if (totalRead != sourceLength)
             {
-                logger.LogWarning(
+                // The WAV header was written for sourceLength bytes, so this WAV would be broken.
+                // Throwing skips the commit: the partial WAV is discarded and the raw file is kept.
+                logger.LogError(
                     "Read {TotalRead} bytes but source length was {SourceLength} for recordingId {RecordingId} - " +
-                    "source may have changed mid-read.",
+                    "WAV not saved.",
                     totalRead, sourceLength, recordingSession.RecordingId);
+
+                throw new InvalidOperationException(
+                    $"Read {totalRead} of {sourceLength} source bytes for recordingId {recordingSession.RecordingId}.");
             }
         }
         finally
